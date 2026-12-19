@@ -1,5 +1,7 @@
 #define NOMINMAX
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
@@ -16,7 +18,7 @@ using namespace Steinberg::Vst;
 #define LIFE std::atomic<uint32> refs{1};uint32 addRef() override{return ++refs;} uint32 release() override{auto n=--refs;if(!n)delete this;return n;}
 #define Q(T) if(IS(T)){*o=static_cast<T*>(this);addRef();return kResultOk;}
 #define OK return kResultOk;
-#define NO return kResultFalse;
+#define FAILVST return kResultFalse;
 static const TUID cid=INLINE_UID(0xDD551943,0x65164767,0x9284B022,0xBB11AF92);
 void str16(TChar* dst,const char* s){while(*s)*dst++=*s++;*dst=0;}
 struct FX final:IComponent,IAudioProcessor,IEditController{
@@ -29,7 +31,7 @@ struct FX final:IComponent,IAudioProcessor,IEditController{
  Q(IComponent) Q(IAudioProcessor) Q(IEditController) *o=nullptr;return kNoInterface;}
  tresult initialize(FUnknown*)override{OK}
  tresult terminate()override{setComponentHandler(nullptr);OK}
- tresult getControllerClassId(TUID)override{NO}
+ tresult getControllerClassId(TUID)override{FAILVST}
  tresult setIoMode(IoMode)override{OK}
  int32 getBusCount(MediaType t,BusDirection dir)override{return t==kAudio||(t==kEvent&&dir==kInput);}
  tresult getBusInfo(MediaType t,BusDirection d,int32 i,BusInfo& b)override{
@@ -49,7 +51,7 @@ struct FX final:IComponent,IAudioProcessor,IEditController{
  tresult process(ProcessData&d)override{
  if(auto c=d.inputParameterChanges)for(int j=0;j<c->getParameterCount();j++)if(auto q=c->getParameterData(j)){int32 t;double x;if(q->getPointCount()&&!q->getPoint(q->getPointCount()-1,t,x))setParamNormalized(q->getParameterId(),x);}
  if(!d.numInputs||!d.numOutputs||!d.numSamples){OK}
- if(d.symbolicSampleSize!=kSample32||eng.mask==0||d.inputs->numChannels!=2||d.outputs->numChannels!=2){NO}
+ if(d.symbolicSampleSize!=kSample32||eng.mask==0||d.inputs->numChannels!=2||d.outputs->numChannels!=2){FAILVST}
  auto a=d.inputs->channelBuffers32,b=d.outputs->channelBuffers32;double p[N];for(int j=0;j<N;j++)p[j]=v[j];
  int ei=0,ne=d.inputEvents?d.inputEvents->getEventCount():0; Event ev{};
  auto next=[&](){if(ei>=ne||d.inputEvents->getEvent(ei++,ev)!=kResultOk)ev.sampleOffset=d.numSamples;};next();
@@ -59,7 +61,7 @@ struct FX final:IComponent,IAudioProcessor,IEditController{
  tresult getParameterInfo(int32 j,ParameterInfo&b)override{
  if(unsigned(j)>=N)return kInvalidArgument;b={};b.id=j;str16(b.title,labels[j]);str16(b.shortTitle,labels[j]);b.defaultNormalizedValue=defaults[j];b.stepCount=j==0?59:j==Cross?3:j==Bypass?1:0;b.flags=ParameterInfo::kCanAutomate|(j==Bypass?ParameterInfo::kIsBypass:0)|((j==0||j==Cross)?ParameterInfo::kIsList:0);OK}
  tresult getParamStringByValue(ParamID j,double x,String128 s)override{if(j>=N)return kInvalidArgument;char a[32];sprintf(a,"%.1f %%",100*x);const char* routes[]={"Stereo","Mono In","Mid/Side","Swap Out"};str16(s,j==Cross?routes[int(unit(x)*3+.5)]:j==0?bank[slot(x)].name:j==Bypass?(x>.5?"On":"Off"):a);OK}
- tresult getParamValueByString(ParamID,TChar*,double&)override{NO}
+ tresult getParamValueByString(ParamID,TChar*,double&)override{FAILVST}
  double normalizedParamToPlain(ParamID j,double x)override{return x*(j==0?59:j==Cross?3:j==Bypass?1:100);}
  double plainParamToNormalized(ParamID j,double x)override{return x/normalizedParamToPlain(j,1);}
  double getParamNormalized(ParamID j)override{return j<N?v[j].load():0;}
@@ -75,6 +77,7 @@ struct Factory final:IPluginFactory{
  tresult getClassInfo(int32 i,PClassInfo*b)override{if(i)return kInvalidArgument;*b=PClassInfo(cid,PClassInfo::kManyInstances,kVstAudioEffectClass,"dvd.shift 02");OK}
  tresult createInstance(FIDString c,FIDString i,void**o)override{if(memcmp(c,cid,16))return kNoInterface;auto f=new FX;auto r=f->queryInterface(i,o);f->release();return r;}
 };
+#ifdef _WIN32
 extern "C" __declspec(dllexport) IPluginFactory* GetPluginFactory(){return new Factory;}
 extern "C" __declspec(dllexport) bool InitDll(){return true;}
 extern "C" __declspec(dllexport) bool ExitDll(){return true;}
@@ -143,20 +146,22 @@ struct Panel final:IPlugView{
  if(m==WM_CAPTURECHANGED||m==WM_LBUTTONUP){p->end();if(GetCapture()==h)ReleaseCapture();return 0;}
  return DefWindowProcA(h,m,w,l);}
  tresult attached(void* parent,FIDString t)override{
- if(!parent||isPlatformTypeSupported(t)||win){NO}
+ if(!parent||isPlatformTypeSupported(t)||win){FAILVST}
  HMODULE mod;GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&proc,&mod);
  WNDCLASSA wc{};wc.hInstance=mod;wc.style=CS_DBLCLKS;wc.lpfnWndProc=proc;wc.lpszClassName="dvdShift020";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClassA(&wc);
- win=CreateWindowExA(0,wc.lpszClassName,"",WS_CHILD|WS_VISIBLE,0,0,740,400,(HWND)parent,nullptr,mod,nullptr);if(!win){NO}
+ win=CreateWindowExA(0,wc.lpszClassName,"",WS_CHILD|WS_VISIBLE,0,0,740,400,(HWND)parent,nullptr,mod,nullptr);if(!win){FAILVST}
  SetWindowLongPtr(win,GWLP_USERDATA,(LONG_PTR)this);SetTimer(win,1,80,nullptr);OK}
  tresult removed()override{end();if(win&&IsWindow(win)){KillTimer(win,1);DestroyWindow(win);}win=nullptr;OK}
- tresult onWheel(float)override{NO}
- tresult onKeyDown(Steinberg::char16,int16,int16)override{NO}
- tresult onKeyUp(Steinberg::char16,int16,int16)override{NO}
+ tresult onWheel(float)override{FAILVST}
+ tresult onKeyDown(Steinberg::char16,int16,int16)override{FAILVST}
+ tresult onKeyUp(Steinberg::char16,int16,int16)override{FAILVST}
  tresult getSize(ViewRect*r)override{*r=ViewRect(0,0,740,400);OK}
  tresult onSize(ViewRect*)override{OK}
  tresult onFocus(TBool)override{OK}
  tresult setFrame(IPlugFrame*)override{OK}
- tresult canResize()override{NO}
- tresult checkSizeConstraint(ViewRect*)override{NO}
+ tresult canResize()override{FAILVST}
+ tresult checkSizeConstraint(ViewRect*)override{FAILVST}
 };
 IPlugView* FX::createView(FIDString s){return s&&!strcmp(s,"editor")?new Panel(this):nullptr;}
+
+#endif
